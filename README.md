@@ -9,21 +9,8 @@ pip install -r requirements.txt
 playwright install chromium
 cd frontend && npm install && npm run build
 python main.py
-```
-
-Dashboard: http://127.0.0.1:8000  
+``` 
 Password default: `empasguard2026` (ubah di `api/auth.py`)
-
-## Struktur
-
-```
-sessions/     # Cookie JSON per akun (tidak di-commit)
-proxies/      # Proxy per akun (tidak di-commit)
-image-source/ # Gambar untuk account care
-frontend/     # React dashboard
-api/          # FastAPI backend
-src/          # Bot Playwright
-```
 
 ## Fitur
 
