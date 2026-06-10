@@ -1,5 +1,4 @@
 # [1] = akun ke-1 | [2] = akun ke-2 (otomatis aktif kalau session sudah ada)
 # Komentar tanpa akun akan ditunda, tidak dikirim.
 
-[1] gibran sangat bagus
-[2] luar biasa
+[1] MBG mensejahterakan UMKM dan membuat siswa bersemangat dalam bersekolah

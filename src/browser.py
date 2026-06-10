@@ -276,59 +276,95 @@ def open_instagram(context: BrowserContext) -> Page:
 
 
 
-def open_create_post(page: Page) -> None:
+def _create_post_login_redirect(page: Page) -> bool:
+    url = page.url.lower()
+    if "/accounts/login" in url or "/accounts/signup" in url:
+        return True
+    if page.locator('input[name="username"]').count() > 0:
+        return True
+    if page.locator('input[name="password"]').count() > 0:
+        return True
+    return False
 
-    """Buka halaman upload postingan Instagram."""
 
-    page.goto(CREATE_URL, wait_until="domcontentloaded", timeout=60000)
-
-    page.wait_for_timeout(2000)
-
-    dismiss_popups(page)
-
-
-
+def _wait_for_file_input(page: Page, timeout_ms: int = 10000) -> bool:
     file_input = page.locator('input[type="file"]')
+    try:
+        file_input.first.wait_for(state="attached", timeout=timeout_ms)
+        return file_input.count() > 0
+    except Exception:
+        return file_input.count() > 0
 
-    if file_input.count() == 0:
 
-        # Fallback: klik Create lalu Post di sidebar
-
-        create_btn = page.get_by_role("link", name="Create")
-
-        if create_btn.count() == 0:
-
-            create_btn = page.locator('svg[aria-label="New post"], svg[aria-label="New Post"]')
-
+def _open_create_via_sidebar(page: Page) -> None:
+    for label in ("Create", "Buat"):
+        create_btn = page.get_by_role("link", name=label)
         if create_btn.count() > 0:
+            try:
+                human_click(create_btn.first, page)
+                page.wait_for_timeout(1200)
+                break
+            except Exception:
+                pass
 
-            create_btn.first.click(timeout=5000)
+    for selector in (
+        'svg[aria-label="New post"]',
+        'svg[aria-label="New Post"]',
+        'svg[aria-label="Buat"]',
+        'svg[aria-label="Create"]',
+        'a[href*="/create/"]',
+    ):
+        icon = page.locator(selector)
+        if icon.count() > 0:
+            try:
+                human_click(icon.first, page)
+                page.wait_for_timeout(1200)
+                break
+            except Exception:
+                pass
 
-            page.wait_for_timeout(1000)
-
-
-
-        post_item = page.get_by_text("Post", exact=True)
-
+    for label in ("Post", "Postingan"):
+        post_item = page.get_by_text(label, exact=True)
         if post_item.count() > 0:
+            try:
+                human_click(post_item.first, page)
+                page.wait_for_timeout(1200)
+                break
+            except Exception:
+                pass
 
-            post_item.first.click(timeout=5000)
 
-            page.wait_for_timeout(1000)
+def open_create_post(page: Page) -> None:
+    """Buka halaman upload postingan Instagram."""
+    last_error = (
+        "Halaman buat posting tidak terbuka. "
+        "Kemungkinan cookie expired atau akun tidak punya akses posting."
+    )
 
+    for attempt in range(2):
+        page.goto(CREATE_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(3000 if attempt else 2500)
+        dismiss_popups(page)
 
+        if _create_post_login_redirect(page):
+            raise RuntimeError(
+                "Cookie expired — halaman buat posting mengarahkan ke login. "
+                "Export cookie baru untuk akun ini."
+            )
 
-    file_input = page.locator('input[type="file"]')
+        if _wait_for_file_input(page, timeout_ms=8000):
+            return
 
-    if file_input.count() == 0:
+        _open_create_via_sidebar(page)
+        if _wait_for_file_input(page, timeout_ms=8000):
+            return
 
-        raise RuntimeError(
+        if attempt == 0:
+            page.goto("https://www.instagram.com/", wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_timeout(2000)
+            dismiss_popups(page)
 
-            "Halaman buat posting tidak terbuka. "
-
-            "Kemungkinan cookie expired atau akun tidak punya akses posting."
-
-        )
+    raise RuntimeError(last_error)
 
 
 
@@ -752,5 +788,184 @@ def follow_user(page: Page, username: str) -> str:
         return f"Berhasil follow @{username}."
 
     return f"Tombol follow diklik untuk @{username}."
+
+
+def _open_profile_options_menu(page: Page) -> None:
+    selectors = [
+        '[role="button"]:has(svg[aria-label="Options"])',
+        '[role="button"]:has(svg[aria-label="Opsi"])',
+        'button:has(svg[aria-label="Options"])',
+        'button:has(svg[aria-label="Opsi"])',
+        'svg[aria-label="Options"]',
+        'svg[aria-label="Opsi"]',
+    ]
+    for selector in selectors:
+        locator = page.locator(selector)
+        if locator.count() == 0:
+            continue
+        target = locator.first
+        try:
+            human_click(target, page)
+            page.wait_for_timeout(1200)
+            return
+        except Exception:
+            continue
+    raise RuntimeError("Menu titik 3 (Options) tidak ditemukan di profil.")
+
+
+def _click_report_menu_item(page: Page) -> None:
+    """Klik Report — menu tepat di atas Share to di profil Instagram."""
+    labels = ("Report", "Laporkan")
+    for label in labels:
+        item = page.get_by_role("button", name=label, exact=False)
+        if item.count() == 0:
+            item = page.get_by_text(label, exact=True)
+        if item.count() == 0:
+            continue
+        try:
+            human_click(item.first, page)
+            page.wait_for_timeout(1500)
+            return
+        except Exception:
+            continue
+    raise RuntimeError('Menu "Report" / "Laporkan" tidak ditemukan di profil.')
+
+
+def _report_panel_visible(page: Page) -> bool:
+    markers = (
+        "Report",
+        "Laporkan",
+        "Why are you reporting",
+        "Mengapa Anda melaporkan",
+        "Submit a report",
+        "Kirim laporan",
+    )
+    for text in markers:
+        if page.get_by_text(text, exact=False).count() > 0:
+            return True
+    return page.locator('[role="dialog"]').count() > 0
+
+
+def _click_report_account_button(page: Page) -> None:
+    """Klik Report account — tombol paling bawah di panel setelah Report."""
+    page.wait_for_timeout(1200)
+    labels = ("Report account", "Laporkan akun", "Report Account", "Laporkan Akun")
+    for label in labels:
+        item = page.get_by_role("button", name=label, exact=False)
+        if item.count() == 0:
+            item = page.get_by_text(label, exact=False)
+        if item.count() == 0:
+            continue
+        try:
+            human_click(item.first, page)
+            page.wait_for_timeout(1500)
+            return
+        except Exception:
+            continue
+    raise RuntimeError('Tombol "Report account" / "Laporkan akun" tidak ditemukan.')
+
+
+def _click_inappropriate_content_reason(page: Page) -> str:
+    """Klik alasan laporan: posting konten yang tidak seharusnya ada di Instagram."""
+    page.wait_for_timeout(1200)
+    labels = (
+        "It's posting content that shouldn't be on Instagram",
+        "It is posting content that shouldn't be on Instagram",
+        "posting content that shouldn't be on Instagram",
+        "Memposting konten yang tidak seharusnya ada di Instagram",
+        "Mem-posting konten yang tidak seharusnya ada di Instagram",
+        "Posting konten yang tidak seharusnya ada di Instagram",
+        "memposting konten yang tidak seharusnya ada di Instagram",
+    )
+    for label in labels:
+        item = page.get_by_role("button", name=label, exact=False)
+        if item.count() == 0:
+            item = page.get_by_text(label, exact=False)
+        if item.count() == 0:
+            continue
+        try:
+            human_click(item.first, page)
+            page.wait_for_timeout(1500)
+            return label
+        except Exception:
+            continue
+    raise RuntimeError(
+        'Alasan "It\'s posting content that shouldn\'t be on Instagram" tidak ditemukan.'
+    )
+
+
+def _click_false_information_reason(page: Page) -> str:
+    """Klik alasan laporan: False information."""
+    page.wait_for_timeout(1200)
+    labels = (
+        "False information",
+        "false information",
+        "Informasi palsu",
+        "informasi palsu",
+        "Informasi yang salah",
+        "informasi yang salah",
+    )
+    for label in labels:
+        item = page.get_by_role("button", name=label, exact=False)
+        if item.count() == 0:
+            item = page.get_by_text(label, exact=False)
+        if item.count() == 0:
+            continue
+        try:
+            human_click(item.first, page)
+            page.wait_for_timeout(1500)
+            return label
+        except Exception:
+            continue
+    raise RuntimeError('Alasan "False information" / "Informasi palsu" tidak ditemukan.')
+
+
+def _click_close_button(page: Page) -> None:
+    """Klik tombol Close untuk menutup dialog laporan."""
+    page.wait_for_timeout(1200)
+    labels = ("Close", "Tutup", "close", "tutup")
+    for label in labels:
+        item = page.get_by_role("button", name=label, exact=True)
+        if item.count() == 0:
+            item = page.get_by_role("button", name=label, exact=False)
+        if item.count() == 0:
+            item = page.get_by_text(label, exact=True)
+        if item.count() == 0:
+            continue
+        try:
+            human_click(item.first, page)
+            page.wait_for_timeout(1500)
+            return
+        except Exception:
+            continue
+    raise RuntimeError('Tombol "Close" / "Tutup" tidak ditemukan.')
+
+
+def share_profile_via_menu(page: Page, username: str) -> str:
+    from src.targets import profile_url
+
+    page.goto(profile_url(username), wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(2500)
+    dismiss_popups(page)
+
+    if page.get_by_text("Sorry, this page isn't available").count() > 0:
+        raise RuntimeError(f"Akun @{username} tidak ditemukan.")
+    if page.get_by_text("Maaf, halaman ini tidak tersedia").count() > 0:
+        raise RuntimeError(f"Akun @{username} tidak ditemukan.")
+
+    _open_profile_options_menu(page)
+    _click_report_menu_item(page)
+
+    if not _report_panel_visible(page):
+        raise RuntimeError("Panel Report tidak muncul setelah menu diklik.")
+
+    _click_report_account_button(page)
+    reason = _click_inappropriate_content_reason(page)
+    sub_reason = _click_false_information_reason(page)
+    _click_close_button(page)
+    return (
+        f'Report → Report account → "{reason}" → "{sub_reason}" → Close '
+        f'untuk profil @{username}.'
+    )
 
 

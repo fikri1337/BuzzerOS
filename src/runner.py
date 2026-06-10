@@ -7,6 +7,7 @@ from src.logging_util import LogFn
 from src.proxy_loader import format_proxy_display
 from src.errors import (
     ERROR_ACTION_BLOCKED,
+    ERROR_COOKIE_EXPIRED,
     ERROR_ELEMENT_NOT_FOUND,
     ERROR_PROXY_FAILED,
     ERROR_TIMEOUT,
@@ -150,9 +151,11 @@ def exception_to_result(account: Account, error: Exception) -> AccountResult:
             code = ERROR_ACTION_BLOCKED
             message = f"Browser terputus atau halaman ditutup: {message}"
 
-    if "Create/New post" in message:
+    if "Create/New post" in message or "buat posting" in message.lower():
         code = ERROR_ELEMENT_NOT_FOUND
-        message = f"Gagal menemukan tombol buat posting. Mungkin cookie expired atau UI berubah. ({message})"
+        if "cookie expired" in message.lower() or "login" in message.lower():
+            code = ERROR_COOKIE_EXPIRED
+        message = f"Gagal buka halaman posting. Coba export ulang cookie akun ini. ({message})"
 
     if "caption" in message.lower():
         code = ERROR_ELEMENT_NOT_FOUND
@@ -169,6 +172,10 @@ def exception_to_result(account: Account, error: Exception) -> AccountResult:
     if "follow" in message.lower():
         code = ERROR_ELEMENT_NOT_FOUND
         message = f"Gagal follow akun. Pastikan username/URL profil valid. ({message})"
+
+    if "share" in message.lower() or "mass report" in message.lower() or "titik 3" in message.lower():
+        code = ERROR_ELEMENT_NOT_FOUND
+        message = f"Gagal Mass Report. Pastikan profil valid dan menu Options tersedia. ({message})"
 
     return AccountResult(
         account_name=account.name,

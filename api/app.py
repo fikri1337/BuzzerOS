@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 
 from api.jobs import job_manager
 from api.system_metrics import get_system_metrics, start_cpu_sampler
-from src import account_care, mass_comment, mass_follow, mass_like
+from src import account_care, mass_comment, mass_ekse, mass_follow, mass_like
 from src.accounts import (
     list_deferred_worker_slots,
     list_images,
@@ -69,10 +69,14 @@ class JobOptions(BaseModel):
 
 class AccountCareRequest(JobOptions):
     caption: str = Field(min_length=1)
+    parallel: bool = True
+    max_parallel: int = Field(default=20, ge=1, le=20)
 
 
 class PostUrlRequest(JobOptions):
     post_url: str = Field(min_length=1)
+    parallel: bool = True
+    max_parallel: int = Field(default=20, ge=1, le=20)
 
 
 class MassCommentRequest(JobOptions):
@@ -84,6 +88,14 @@ class MassCommentRequest(JobOptions):
 
 class FollowRequest(JobOptions):
     target: str = Field(min_length=1)
+    parallel: bool = True
+    max_parallel: int = Field(default=20, ge=1, le=20)
+
+
+class MassReportRequest(JobOptions):
+    target: str = Field(min_length=1)
+    parallel: bool = True
+    max_parallel: int = Field(default=20, ge=1, le=20)
 
 
 class CommentsParseRequest(BaseModel):
@@ -341,7 +353,13 @@ def get_images(_: AuthToken) -> dict:
 def start_account_care(body: AccountCareRequest, _: AuthToken) -> dict:
     job = job_manager.create(
         "Account Care",
-        lambda log: account_care.execute(body.caption, headless=body.headless, log=log),
+        lambda log: account_care.execute(
+            body.caption,
+            headless=body.headless,
+            parallel=body.parallel,
+            max_parallel=body.max_parallel,
+            log=log,
+        ),
     )
     return job.to_dict()
 
@@ -366,7 +384,13 @@ def start_mass_comment(body: MassCommentRequest, _: AuthToken) -> dict:
 def start_mass_like(body: PostUrlRequest, _: AuthToken) -> dict:
     job = job_manager.create(
         "Mass Like",
-        lambda log: mass_like.execute(body.post_url, headless=body.headless, log=log),
+        lambda log: mass_like.execute(
+            body.post_url,
+            headless=body.headless,
+            parallel=body.parallel,
+            max_parallel=body.max_parallel,
+            log=log,
+        ),
     )
     return job.to_dict()
 
@@ -375,7 +399,28 @@ def start_mass_like(body: PostUrlRequest, _: AuthToken) -> dict:
 def start_mass_follow(body: FollowRequest, _: AuthToken) -> dict:
     job = job_manager.create(
         "Mass Follow",
-        lambda log: mass_follow.execute(body.target, headless=body.headless, log=log),
+        lambda log: mass_follow.execute(
+            body.target,
+            headless=body.headless,
+            parallel=body.parallel,
+            max_parallel=body.max_parallel,
+            log=log,
+        ),
+    )
+    return job.to_dict()
+
+
+@app.post("/api/jobs/mass-report")
+def start_mass_report(body: MassReportRequest, _: AuthToken) -> dict:
+    job = job_manager.create(
+        "Mass Report",
+        lambda log: mass_ekse.execute(
+            body.target,
+            headless=body.headless,
+            parallel=body.parallel,
+            max_parallel=body.max_parallel,
+            log=log,
+        ),
     )
     return job.to_dict()
 

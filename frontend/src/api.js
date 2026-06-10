@@ -150,6 +150,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  startMassReport: (payload) =>
+    request("/api/jobs/mass-report", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   proxyPool: () => request("/api/proxy-setup/pool"),
   proxyDownload: () =>
     request("/api/proxy-setup/download", {

@@ -6,6 +6,7 @@ import "./App.css";
 const TABS = [
   { id: "dashboard", label: "Dashboard", icon: "◈" },
   { id: "mass-comment", label: "Mass Komentar", icon: "◉" },
+  { id: "mass-report", label: "Mass Report", icon: "⤴" },
   { id: "mass-like", label: "Mass Like", icon: "♥" },
   { id: "mass-follow", label: "Mass Follow", icon: "↗" },
   { id: "account-care", label: "Account Care", icon: "◎" },
@@ -118,6 +119,15 @@ export default function App() {
   const [caption, setCaption] = useState("");
   const [postUrl, setPostUrl] = useState("");
   const [followTarget, setFollowTarget] = useState("");
+  const [ekseTarget, setEkseTarget] = useState("");
+  const [parallelEkse, setParallelEkse] = useState(true);
+  const [maxParallelEkse, setMaxParallelEkse] = useState(20);
+  const [parallelLike, setParallelLike] = useState(true);
+  const [maxParallelLike, setMaxParallelLike] = useState(20);
+  const [parallelFollow, setParallelFollow] = useState(true);
+  const [maxParallelFollow, setMaxParallelFollow] = useState(20);
+  const [parallelCare, setParallelCare] = useState(true);
+  const [maxParallelCare, setMaxParallelCare] = useState(20);
   const [commentsContent, setCommentsContent] = useState(
     "[1] sangat bagus\n[2] luar biasa"
   );
@@ -129,6 +139,40 @@ export default function App() {
   const [checkLimit, setCheckLimit] = useState(80);
   const [assignRows, setAssignRows] = useState([{ proxyId: "", account: "" }]);
   const [proxyFilter, setProxyFilter] = useState("all");
+
+  const parallelTabConfig = {
+    "mass-comment": {
+      enabled: parallelComments,
+      setEnabled: setParallelComments,
+      max: maxParallelWorkers,
+      setMax: setMaxParallelWorkers,
+    },
+    "mass-report": {
+      enabled: parallelEkse,
+      setEnabled: setParallelEkse,
+      max: maxParallelEkse,
+      setMax: setMaxParallelEkse,
+    },
+    "mass-like": {
+      enabled: parallelLike,
+      setEnabled: setParallelLike,
+      max: maxParallelLike,
+      setMax: setMaxParallelLike,
+    },
+    "mass-follow": {
+      enabled: parallelFollow,
+      setEnabled: setParallelFollow,
+      max: maxParallelFollow,
+      setMax: setMaxParallelFollow,
+    },
+    "account-care": {
+      enabled: parallelCare,
+      setEnabled: setParallelCare,
+      max: maxParallelCare,
+      setMax: setMaxParallelCare,
+    },
+  };
+  const activeParallel = parallelTabConfig[tab];
 
   const logText = useMemo(() => {
     if (!activeJob?.logs?.length) return "Belum ada log job.";
@@ -611,28 +655,28 @@ export default function App() {
             <p>Kontrol semua bot dari dashboard futuristik.</p>
           </div>
           <div className="header-toggles">
-            {tab === "mass-comment" ? (
+            {activeParallel ? (
               <>
                 <label className="toggle-row">
                   <input
                     type="checkbox"
-                    checked={parallelComments}
-                    onChange={(e) => setParallelComments(e.target.checked)}
+                    checked={activeParallel.enabled}
+                    onChange={(e) => activeParallel.setEnabled(e.target.checked)}
                   />
                   Paralel queue
                 </label>
-                {parallelComments ? (
+                {activeParallel.enabled ? (
                   <label className="toggle-row" style={{ gap: 8 }}>
                     <span style={{ fontSize: 13, color: "var(--text-dim)" }}>Max tab (1–20)</span>
                     <input
                       type="number"
                       min={1}
                       max={20}
-                      value={maxParallelWorkers}
+                      value={activeParallel.max}
                       onChange={(e) => {
                         const value = Number(e.target.value);
                         if (Number.isNaN(value)) return;
-                        setMaxParallelWorkers(Math.min(20, Math.max(1, value)));
+                        activeParallel.setMax(Math.min(20, Math.max(1, value)));
                       }}
                       style={{ width: 56, padding: "4px 8px" }}
                     />
@@ -1048,7 +1092,16 @@ export default function App() {
             <button
               className="btn btn-glow"
               disabled={loading || !caption.trim()}
-              onClick={() => runJob(() => api.startAccountCare({ caption, headless }))}
+              onClick={() =>
+                runJob(() =>
+                  api.startAccountCare({
+                    caption,
+                    headless,
+                    parallel: parallelCare,
+                    max_parallel: maxParallelCare,
+                  })
+                )
+              }
             >
               Jalankan Account Care
             </button>
@@ -1147,6 +1200,43 @@ export default function App() {
           </div>
         )}
 
+        {tab === "mass-report" && (
+          <div className="card form-grid">
+            <div>
+              <label className="label">Username atau URL profil</label>
+              <input
+                value={ekseTarget}
+                onChange={(e) => setEkseTarget(e.target.value)}
+                placeholder="dyandika888 atau https://www.instagram.com/dyandika888/"
+              />
+              <p style={{ color: "var(--text-dim)", margin: "8px 0 0", fontSize: 13 }}>
+                Semua akun membuka profil target, klik menu titik 3 (Options) di samping nama,
+                lalu klik <strong>Report</strong> → <strong>Report account</strong> →{" "}
+                <strong>It&apos;s posting content that shouldn&apos;t be on Instagram</strong> →{" "}
+                <strong>False information</strong> → <strong>Close</strong>. Mode paralel: hingga 20 tab
+                Chrome sekaligus (1 tab
+                per akun).
+              </p>
+            </div>
+            <button
+              className="btn btn-glow"
+              disabled={loading || !ekseTarget.trim()}
+              onClick={() =>
+                runJob(() =>
+                  api.startMassReport({
+                    target: ekseTarget,
+                    parallel: parallelEkse,
+                    max_parallel: maxParallelEkse,
+                    headless,
+                  })
+                )
+              }
+            >
+              Jalankan Mass Report
+            </button>
+          </div>
+        )}
+
         {tab === "mass-like" && (
           <div className="card form-grid">
             <div>
@@ -1160,7 +1250,16 @@ export default function App() {
             <button
               className="btn btn-glow"
               disabled={loading || !postUrl.trim()}
-              onClick={() => runJob(() => api.startMassLike({ post_url: postUrl, headless }))}
+              onClick={() =>
+                runJob(() =>
+                  api.startMassLike({
+                    post_url: postUrl,
+                    headless,
+                    parallel: parallelLike,
+                    max_parallel: maxParallelLike,
+                  })
+                )
+              }
             >
               Jalankan Mass Like
             </button>
@@ -1180,7 +1279,16 @@ export default function App() {
             <button
               className="btn btn-glow"
               disabled={loading || !followTarget.trim()}
-              onClick={() => runJob(() => api.startMassFollow({ target: followTarget, headless }))}
+              onClick={() =>
+                runJob(() =>
+                  api.startMassFollow({
+                    target: followTarget,
+                    headless,
+                    parallel: parallelFollow,
+                    max_parallel: maxParallelFollow,
+                  })
+                )
+              }
             >
               Jalankan Mass Follow
             </button>
