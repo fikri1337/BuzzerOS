@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, clearToken, isLoggedIn } from "./api";
 import Login from "./Login";
 import "./App.css";
@@ -10,15 +10,13 @@ const TABS = [
   { id: "mass-comment", label: "Mass Komentar", icon: "◉" },
   { id: "mass-like", label: "Mass Like", icon: "♥" },
   { id: "mass-follow", label: "Mass Follow", icon: "↗" },
+  { id: "mass-report", label: "Mass Report", icon: "⤴" },
   { id: "account-care", label: "Account Care", icon: "◎" },
   { id: "edit-account", label: "Edit Akun", icon: "✎" },
   { id: "add-account", label: "Add Akun", icon: "+" },
 ];
 
-function accountStatusBadge(account, verifying) {
-  if (verifying) {
-    return <span className="badge running">cek live...</span>;
-  }
+function accountStatusBadge(account) {
   if (account.check_mode === "live") {
     if (account.session_valid) {
       return <span className="badge ok" title="Terverifikasi live di Instagram">valid</span>;
@@ -78,17 +76,66 @@ export default function App() {
   const [editAccountDetail, setEditAccountDetail] = useState(null);
   const [liveCheckedAt, setLiveCheckedAt] = useState(null);
   const [liveVerifying, setLiveVerifying] = useState(false);
+  const liveVerifyingRef = useRef(false);
   const [apiOnline, setApiOnline] = useState(null);
   const [hasRunningJob, setHasRunningJob] = useState(false);
+  const [databaseEnabled, setDatabaseEnabled] = useState(false);
 
   const [caption, setCaption] = useState("");
   const [postUrl, setPostUrl] = useState("");
   const [followTarget, setFollowTarget] = useState("");
+  const [ekseTarget, setEkseTarget] = useState("");
+  const [parallelEkse, setParallelEkse] = useState(true);
+  const [maxParallelEkse, setMaxParallelEkse] = useState(20);
+  const [parallelLike, setParallelLike] = useState(true);
+  const [maxParallelLike, setMaxParallelLike] = useState(20);
+  const [parallelFollow, setParallelFollow] = useState(true);
+  const [maxParallelFollow, setMaxParallelFollow] = useState(20);
+  const [parallelCare, setParallelCare] = useState(true);
+  const [maxParallelCare, setMaxParallelCare] = useState(20);
+  const [careImages, setCareImages] = useState([]);
+  const [careImagesInfo, setCareImagesInfo] = useState(null);
   const [commentsContent, setCommentsContent] = useState(
     "[1] sangat bagus\n[2] luar biasa"
   );
+  const [parallelComments, setParallelComments] = useState(true);
+  const [maxParallelWorkers, setMaxParallelWorkers] = useState(20);
   const [singleAccountComments, setSingleAccountComments] = useState(false);
   const [commentsPreview, setCommentsPreview] = useState(null);
+
+  const parallelTabConfig = {
+    "mass-comment": {
+      enabled: parallelComments,
+      setEnabled: setParallelComments,
+      max: maxParallelWorkers,
+      setMax: setMaxParallelWorkers,
+    },
+    "mass-report": {
+      enabled: parallelEkse,
+      setEnabled: setParallelEkse,
+      max: maxParallelEkse,
+      setMax: setMaxParallelEkse,
+    },
+    "mass-like": {
+      enabled: parallelLike,
+      setEnabled: setParallelLike,
+      max: maxParallelLike,
+      setMax: setMaxParallelLike,
+    },
+    "mass-follow": {
+      enabled: parallelFollow,
+      setEnabled: setParallelFollow,
+      max: maxParallelFollow,
+      setMax: setMaxParallelFollow,
+    },
+    "account-care": {
+      enabled: parallelCare,
+      setEnabled: setParallelCare,
+      max: maxParallelCare,
+      setMax: setMaxParallelCare,
+    },
+  };
+  const activeParallel = parallelTabConfig[tab];
 
   const logText = useMemo(() => {
     if (!activeJob?.logs?.length) return "Belum ada log job.";
@@ -112,6 +159,7 @@ export default function App() {
   }
 
   async function refreshDashboard() {
+    if (liveVerifyingRef.current) return;
     const [overviewData, accountsData, jobsData] = await Promise.all([
       api.overview(),
       api.accounts(),
@@ -122,6 +170,7 @@ export default function App() {
     setLiveCheckedAt(accountsData.live_checked_at || null);
     setJobs(jobsData.jobs || []);
     setHasRunningJob(Boolean(jobsData.has_running_jobs));
+    setDatabaseEnabled(Boolean(overviewData.database_enabled || jobsData.database_enabled));
     await checkApiHealth();
   }
 
@@ -129,14 +178,23 @@ export default function App() {
     if (liveVerifying || accounts.length === 0) return;
     if (!force && (botIsBusy || hasRunningJob || isJobBusy(activeJob))) return;
     setLiveVerifying(true);
-    if (!silent) setError("");
+    if (!silent) {
+      setError("");
+      setSuccess("");
+    }
     try {
       const result = await api.liveVerifyAccounts(headless);
       if (result.live_verify_skipped) {
+        if (!silent) {
+          setError(result.live_verify_reason || "Cek live ditunda.");
+        }
         return;
       }
       setAccounts(result.accounts || []);
       setLiveCheckedAt(result.live_checked_at || null);
+      if (!silent) {
+        setSuccess("Cek live selesai.");
+      }
     } catch (err) {
       if (!silent) {
         setError(err.message);
@@ -218,10 +276,24 @@ export default function App() {
   }
 
   useEffect(() => {
+    liveVerifyingRef.current = liveVerifying;
+  }, [liveVerifying]);
+
+  useEffect(() => {
     if (!authenticated) return;
     refreshDashboard().catch((err) => setError(err.message));
     refreshCommentsPreview().catch(() => setCommentsPreview(null));
   }, [authenticated]);
+
+  useEffect(() => {
+    if (!authenticated || accounts.length === 0 || liveVerifying) return undefined;
+    const needsLive = accounts.some((account) => account.check_mode !== "live");
+    if (!needsLive) return undefined;
+    const timer = setInterval(() => {
+      refreshDashboard().catch(() => {});
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [authenticated, accounts, liveVerifying]);
 
   useEffect(() => {
     if (!authenticated) return undefined;
@@ -238,6 +310,71 @@ export default function App() {
       loadSuggestedAccountName().catch((err) => setError(err.message));
     }
   }, [authenticated, tab]);
+
+  useEffect(() => {
+    if (!authenticated || tab !== "account-care") return;
+    loadCareImages().catch(() => {
+      setCareImages([]);
+      setCareImagesInfo(null);
+    });
+  }, [authenticated, tab]);
+
+  async function loadCareImages() {
+    const data = await api.images();
+    setCareImages(data.images || []);
+    setCareImagesInfo(data);
+    return data;
+  }
+
+  async function handleDeleteCareImage(image) {
+    if (
+      !window.confirm(
+        `Hapus gambar '${image.name}'?\n\nGambar di atasnya akan otomatis digeser nomornya.`
+      )
+    ) {
+      return;
+    }
+    setLoading(true);
+    setError("");
+    setSuccess("");
+    try {
+      const result = await api.deleteImage(image.name);
+      setCareImages(result.images || []);
+      setCareImagesInfo(result);
+      let message = `Gambar '${result.deleted}' berhasil dihapus.`;
+      if (result.renumbered?.length) {
+        const shifts = result.renumbered.map((item) => `${item.from} → ${item.to}`).join(", ");
+        message += ` Renumber: ${shifts}.`;
+      }
+      setSuccess(message);
+      await refreshDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleCareImageUpload(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setLoading(true);
+    setError("");
+    setSuccess("");
+    try {
+      const result = await api.uploadImage(file);
+      setCareImages(result.images || []);
+      setCareImagesInfo(result);
+      const uploaded = result.uploaded?.name || "gambar baru";
+      setSuccess(`Upload berhasil disimpan sebagai '${uploaded}'.`);
+      await refreshDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+      event.target.value = "";
+    }
+  }
 
   useEffect(() => {
     if (!authenticated) return undefined;
@@ -376,6 +513,63 @@ export default function App() {
     }
   }
 
+  async function handleDeleteJob(job) {
+    if (job.status === "running" || job.status === "queued") {
+      setError("Job masih berjalan. Tunggu selesai dulu.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Hapus log job "${job.name}" (${job.id})?\n\nTindakan ini tidak bisa dibatalkan.`
+      )
+    ) {
+      return;
+    }
+    setLoading(true);
+    setError("");
+    setSuccess("");
+    try {
+      await api.deleteJob(job.id);
+      if (activeJob?.id === job.id) {
+        setActiveJob(null);
+      }
+      setSuccess(`Log job '${job.name}' berhasil dihapus.`);
+      await refreshDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleClearAllLogs() {
+    if (botIsBusy) {
+      setError("Ada job yang masih berjalan. Tunggu selesai dulu.");
+      return;
+    }
+    if (
+      !window.confirm(
+        "Hapus semua log job?\n\nLog di memori dan PostgreSQL akan dihapus permanen."
+      )
+    ) {
+      return;
+    }
+    setLoading(true);
+    setError("");
+    setSuccess("");
+    try {
+      const result = await api.clearJobs();
+      setActiveJob(null);
+      const total = (result.cleared_memory || 0) + (result.cleared_database || 0);
+      setSuccess(`Semua log berhasil dihapus (${total} entri).`);
+      await refreshDashboard();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function handleSessionFileUpload(event) {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -483,6 +677,35 @@ export default function App() {
             <p>Kontrol semua bot dari dashboard futuristik.</p>
           </div>
           <div className="header-toggles">
+            {activeParallel ? (
+              <>
+                <label className="toggle-row">
+                  <input
+                    type="checkbox"
+                    checked={activeParallel.enabled}
+                    onChange={(e) => activeParallel.setEnabled(e.target.checked)}
+                  />
+                  Paralel queue
+                </label>
+                {activeParallel.enabled ? (
+                  <label className="toggle-row" style={{ gap: 8 }}>
+                    <span style={{ fontSize: 13, color: "var(--text-dim)" }}>Max tab (1–20)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={activeParallel.max}
+                      onChange={(e) => {
+                        const value = Number(e.target.value);
+                        if (Number.isNaN(value)) return;
+                        activeParallel.setMax(Math.min(20, Math.max(1, value)));
+                      }}
+                      style={{ width: 56, padding: "4px 8px" }}
+                    />
+                  </label>
+                ) : null}
+              </>
+            ) : null}
             {tab === "mass-comment" ? (
               <label className="toggle-row">
                 <input
@@ -493,14 +716,16 @@ export default function App() {
                 Satu akun (akun1)
               </label>
             ) : null}
-            <label className="toggle-row">
-              <input
-                type="checkbox"
-                checked={headless}
-                onChange={(e) => setHeadless(e.target.checked)}
-              />
-              Headless browser
-            </label>
+            {tab !== "dashboard" ? (
+              <label className="toggle-row">
+                <input
+                  type="checkbox"
+                  checked={headless}
+                  onChange={(e) => setHeadless(e.target.checked)}
+                />
+                Headless browser
+              </label>
+            ) : null}
           </div>
         </div>
 
@@ -523,6 +748,12 @@ export default function App() {
                 <strong>{jobs.length}</strong>
               </div>
               <div className="card stat-card">
+                <h3>PostgreSQL</h3>
+                <strong className={databaseEnabled ? "api-status-online" : "api-status-offline"}>
+                  {databaseEnabled ? "AKTIF" : "OFF"}
+                </strong>
+              </div>
+              <div className="card stat-card">
                 <h3>API Python</h3>
                 <strong
                   className={
@@ -539,7 +770,17 @@ export default function App() {
             </div>
 
             <div className="card">
-                <h2 style={{ marginTop: 0 }}>Job Terbaru</h2>
+                <div className="panel-header">
+                  <h2 style={{ margin: 0 }}>Job Terbaru</h2>
+                  <button
+                    className="btn btn-danger-text"
+                    disabled={loading || jobs.length === 0 || botIsBusy}
+                    onClick={handleClearAllLogs}
+                    title={botIsBusy ? "Tunggu job selesai" : "Hapus semua log"}
+                  >
+                    Hapus Semua Log
+                  </button>
+                </div>
                 <div className="job-list">
                   {jobs.length === 0 ? (
                     <p style={{ color: "var(--text-dim)" }}>Belum ada job.</p>
@@ -550,7 +791,21 @@ export default function App() {
                           <strong>{job.name}</strong>
                           <div style={{ marginTop: 6 }}>{statusBadge(job.status)}</div>
                         </div>
-                        <button onClick={() => setActiveJob(job)}>Lihat log</button>
+                        <div className="job-item-actions">
+                          <button onClick={() => setActiveJob(job)}>Lihat log</button>
+                          <button
+                            className="btn-danger-text"
+                            disabled={loading || job.status === "running" || job.status === "queued"}
+                            onClick={() => handleDeleteJob(job)}
+                            title={
+                              job.status === "running" || job.status === "queued"
+                                ? "Tunggu job selesai"
+                                : "Hapus log job ini"
+                            }
+                          >
+                            Hapus
+                          </button>
+                        </div>
                       </div>
                     ))
                   )}
@@ -558,7 +813,22 @@ export default function App() {
             </div>
 
             <div className="card" style={{ marginTop: 16 }}>
-              <h2 style={{ marginTop: 0 }}>Log Job</h2>
+              <div className="panel-header">
+                <h2 style={{ marginTop: 0, marginBottom: 0 }}>Log Job</h2>
+                {activeJob ? (
+                  <button
+                    className="btn btn-danger-text"
+                    disabled={
+                      loading ||
+                      activeJob.status === "running" ||
+                      activeJob.status === "queued"
+                    }
+                    onClick={() => handleDeleteJob(activeJob)}
+                  >
+                    Hapus Log Ini
+                  </button>
+                ) : null}
+              </div>
               {activeJob ? (
                 <>
                   <p style={{ color: "var(--text-dim)" }}>
@@ -658,7 +928,7 @@ export default function App() {
                 </div>
                 <button
                   className="btn"
-                  onClick={() => runLiveVerify()}
+                  onClick={() => runLiveVerify({ force: true })}
                   disabled={loading || liveVerifying || accounts.length === 0 || botIsBusy}
                   title={botIsBusy ? "Ditunda — bot sedang berjalan" : ""}
                 >
@@ -693,7 +963,7 @@ export default function App() {
                         <td>{account.account_username ? `@${account.account_username}` : "-"}</td>
                         <td>{account.user_id || "-"}</td>
                         <td>{account.proxy}</td>
-                        <td>{accountStatusBadge(account, liveVerifying)}</td>
+                        <td>{accountStatusBadge(account)}</td>
                         <td className="table-actions">
                           <button
                             className="btn-link"
@@ -733,7 +1003,7 @@ export default function App() {
                   </p>
                   <button
                     className="btn"
-                    onClick={() => runLiveVerify()}
+                    onClick={() => runLiveVerify({ force: true })}
                     disabled={loading || liveVerifying || botIsBusy}
                     title={botIsBusy ? "Ditunda — bot sedang berjalan" : ""}
                   >
@@ -779,7 +1049,7 @@ export default function App() {
                     <p style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                       <strong>Status session:</strong>
                       {editingAccountLive ? (
-                        accountStatusBadge(editingAccountLive, liveVerifying)
+                        accountStatusBadge(editingAccountLive)
                       ) : (
                         <span className="badge running">menunggu cek</span>
                       )}
@@ -842,10 +1112,92 @@ export default function App() {
                 placeholder="Tulis caption untuk semua akun"
               />
             </div>
+
+            <div>
+              <div className="image-grid-toolbar">
+                <div>
+                  <label className="label" style={{ marginBottom: 4 }}>
+                    Gambar di image-source ({careImages.length || 0})
+                  </label>
+                  <p style={{ color: "var(--text-dim)", margin: 0, fontSize: 13 }}>
+                    Upload otomatis dinamai{" "}
+                    <code>{careImagesInfo?.suggested_name || "images1.jpg"}</code>
+                    {careImagesInfo?.existing_numbers?.length
+                      ? ` · sudah ada: ${careImagesInfo.existing_numbers.map((n) => `images${n}`).join(", ")}`
+                      : ""}
+                  </p>
+                </div>
+                <label className="btn btn-glow image-upload-btn">
+                  Upload Gambar
+                  <input
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.webp,.gif,image/jpeg,image/png,image/webp,image/gif"
+                    onChange={handleCareImageUpload}
+                    disabled={loading}
+                    hidden
+                  />
+                </label>
+              </div>
+              <p style={{ color: "var(--text-dim)", margin: "0 0 12px", fontSize: 13 }}>
+                Account Care memilih gambar secara acak dari folder ini per akun.
+                {careImagesInfo?.folder ? (
+                  <>
+                    {" "}
+                    Folder: <code>{careImagesInfo.folder}</code>
+                  </>
+                ) : null}
+              </p>
+              {careImages.length === 0 ? (
+                <div className="image-grid-empty">
+                  {careImagesInfo?.error ||
+                    "Belum ada gambar. Upload file .jpg / .png / .webp / .gif."}
+                </div>
+              ) : (
+                <div className="image-grid">
+                  {careImages.map((image) => (
+                    <figure className="image-grid-item" key={image.name}>
+                      <button
+                        type="button"
+                        className="image-grid-delete"
+                        onClick={() => handleDeleteCareImage(image)}
+                        disabled={loading || !image.managed}
+                        title={
+                          image.managed
+                            ? `Hapus ${image.name}`
+                            : "Hanya file imagesN yang bisa dihapus lewat sistem"
+                        }
+                        aria-label={`Hapus ${image.name}`}
+                      >
+                        🗑
+                      </button>
+                      <img
+                        src={image.url}
+                        alt={image.name}
+                        loading="lazy"
+                        onError={(event) => {
+                          event.currentTarget.style.opacity = "0.35";
+                        }}
+                      />
+                      <figcaption title={image.name}>{image.name}</figcaption>
+                    </figure>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <button
               className="btn btn-glow"
               disabled={loading || !caption.trim()}
-              onClick={() => runJob(() => api.startAccountCare({ caption, headless }))}
+              onClick={() =>
+                runJob(() =>
+                  api.startAccountCare({
+                    caption,
+                    headless,
+                    parallel: parallelCare,
+                    max_parallel: maxParallelCare,
+                  })
+                )
+              }
             >
               Jalankan Account Care
             </button>
@@ -932,11 +1284,49 @@ export default function App() {
                     comments_content: commentsContent,
                     single_account: singleAccountComments,
                     headless,
+                    parallel: parallelComments,
+                    max_parallel: maxParallelWorkers,
                   })
                 )
               }
             >
               Jalankan Mass Komentar
+            </button>
+          </div>
+        )}
+
+        {tab === "mass-report" && (
+          <div className="card form-grid">
+            <div>
+              <label className="label">Username atau URL profil</label>
+              <input
+                value={ekseTarget}
+                onChange={(e) => setEkseTarget(e.target.value)}
+                placeholder="dyandika888 atau https://www.instagram.com/dyandika888/"
+              />
+              <p style={{ color: "var(--text-dim)", margin: "8px 0 0", fontSize: 13 }}>
+                Semua akun membuka profil target, klik menu titik 3 (Options), lalu{" "}
+                <strong>Report</strong> → <strong>Report account</strong> →{" "}
+                <strong>It&apos;s posting content that shouldn&apos;t be on Instagram</strong> →{" "}
+                <strong>False information</strong> → <strong>Close</strong>. Mode paralel: hingga
+                20 tab Chrome sekaligus.
+              </p>
+            </div>
+            <button
+              className="btn btn-glow"
+              disabled={loading || !ekseTarget.trim()}
+              onClick={() =>
+                runJob(() =>
+                  api.startMassReport({
+                    target: ekseTarget,
+                    parallel: parallelEkse,
+                    max_parallel: maxParallelEkse,
+                    headless,
+                  })
+                )
+              }
+            >
+              Jalankan Mass Report
             </button>
           </div>
         )}
@@ -954,7 +1344,16 @@ export default function App() {
             <button
               className="btn btn-glow"
               disabled={loading || !postUrl.trim()}
-              onClick={() => runJob(() => api.startMassLike({ post_url: postUrl, headless }))}
+              onClick={() =>
+                runJob(() =>
+                  api.startMassLike({
+                    post_url: postUrl,
+                    headless,
+                    parallel: parallelLike,
+                    max_parallel: maxParallelLike,
+                  })
+                )
+              }
             >
               Jalankan Mass Like
             </button>
@@ -974,7 +1373,16 @@ export default function App() {
             <button
               className="btn btn-glow"
               disabled={loading || !followTarget.trim()}
-              onClick={() => runJob(() => api.startMassFollow({ target: followTarget, headless }))}
+              onClick={() =>
+                runJob(() =>
+                  api.startMassFollow({
+                    target: followTarget,
+                    headless,
+                    parallel: parallelFollow,
+                    max_parallel: maxParallelFollow,
+                  })
+                )
+              }
             >
               Jalankan Mass Follow
             </button>

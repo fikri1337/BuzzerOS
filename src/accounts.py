@@ -245,17 +245,6 @@ def plan_mass_comments(
 
 
 def list_images() -> list[Path]:
-    if not IMAGE_SOURCE_DIR.exists():
-        raise FileNotFoundError(f"Folder '{IMAGE_SOURCE_DIR}' tidak ditemukan.")
+    from src.image_source import list_image_files
 
-    images = [
-        path
-        for path in IMAGE_SOURCE_DIR.iterdir()
-        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
-    ]
-    if not images:
-        raise FileNotFoundError(
-            f"Tidak ada gambar di '{IMAGE_SOURCE_DIR}'. "
-            f"Format didukung: {', '.join(sorted(IMAGE_EXTENSIONS))}"
-        )
-    return images
+    return list_image_files(require_non_empty=True)

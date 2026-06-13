@@ -127,8 +127,51 @@ export const api = {
       body: JSON.stringify({ content, single_account: singleAccount }),
     }),
   images: () => request("/api/images"),
+  uploadImage: async (file) => {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const headers = {};
+    const token = getToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    let response;
+    try {
+      response = await fetch("/api/images/upload", {
+        method: "POST",
+        headers,
+        body: formData,
+      });
+    } catch {
+      throw new Error("Tidak bisa hubungi server. Pastikan API jalan di port 8000.");
+    }
+
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      clearToken();
+      throw new Error(formatApiError(data, response.status) || "Session habis. Login ulang.");
+    }
+    if (!response.ok) {
+      throw new Error(formatApiError(data, response.status));
+    }
+    return data;
+  },
+  deleteImage: (name) =>
+    request(`/api/images/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
   jobs: () => request("/api/jobs"),
   job: (id) => request(`/api/jobs/${id}`),
+  deleteJob: (id) =>
+    request(`/api/jobs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  clearJobs: () =>
+    request("/api/jobs", {
+      method: "DELETE",
+    }),
   startAccountCare: (payload) =>
     request("/api/jobs/account-care", {
       method: "POST",
@@ -149,4 +192,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  startMassReport: (payload) =>
+    request("/api/jobs/mass-report", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  jobHistory: (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") {
+        query.set(key, String(value));
+      }
+    });
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return request(`/api/jobs/history${suffix}`);
+  },
+  jobHistorySummary: (params = {}) => {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") {
+        query.set(key, String(value));
+      }
+    });
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return request(`/api/jobs/history/summary${suffix}`);
+  },
 };

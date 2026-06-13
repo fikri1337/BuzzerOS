@@ -1,3 +1,4 @@
+import threading
 import time
 
 from src.accounts import Account, load_accounts
@@ -9,6 +10,9 @@ from src.session_check import verify_live_session
 
 _live_cache: dict[str, dict] = {}
 _live_cache_at: float | None = None
+_live_verify_lock = threading.Lock()
+_live_verify_running = False
+_live_verify_done = threading.Event()
 
 
 def get_live_cache() -> tuple[dict[str, dict], float | None]:
@@ -40,7 +44,86 @@ def remove_live_cache_entry(name: str) -> None:
     _live_cache.pop(name, None)
 
 
+def reconcile_live_cache_with_accounts() -> bool:
+    """
+    Singkronkan cache live dengan daftar akun saat ini.
+    Return True jika semua akun punya hasil live verify.
+    """
+    global _live_cache_at
+    try:
+        accounts = load_accounts()
+    except FileNotFoundError:
+        _live_cache.clear()
+        _live_cache_at = None
+        return True
+
+    account_names = {account.name for account in accounts}
+    for stale_name in list(_live_cache.keys()):
+        if stale_name not in account_names:
+            _live_cache.pop(stale_name)
+
+    missing = [name for name in account_names if name not in _live_cache]
+    if missing:
+        _live_cache_at = None
+        return False
+    return True
+
+
+def needs_live_verify() -> bool:
+    return not reconcile_live_cache_with_accounts()
+
+
+def trigger_live_verify_if_needed(headless: bool = True) -> None:
+    """Jalankan cek live di background jika cache belum lengkap."""
+    if not needs_live_verify():
+        return
+
+    with _live_verify_lock:
+        if _live_verify_running:
+            return
+
+    def runner() -> None:
+        try:
+            from api.jobs import job_manager
+
+            if job_manager.has_running_jobs():
+                return
+            verify_accounts_live(headless=headless)
+        except Exception:
+            pass
+
+    threading.Thread(
+        target=runner,
+        daemon=True,
+        name="live-verify-on-demand",
+    ).start()
+
+
 def verify_accounts_live(headless: bool = True, log: LogFn | None = None) -> list[dict]:
+    global _live_verify_running
+
+    with _live_verify_lock:
+        if _live_verify_running:
+            is_waiter = True
+        else:
+            is_waiter = False
+            _live_verify_running = True
+            _live_verify_done.clear()
+
+    if is_waiter:
+        _live_verify_done.wait(timeout=300)
+        live_cache, _ = get_live_cache()
+        return list(live_cache.values())
+
+    try:
+        return _run_verify_accounts_live(headless=headless, log=log)
+    finally:
+        with _live_verify_lock:
+            _live_verify_running = False
+        _live_verify_done.set()
+
+
+def _run_verify_accounts_live(headless: bool = True, log: LogFn | None = None) -> list[dict]:
     """
     Cek session secara live: buka Instagram per akun dengan Playwright.
     Memverifikasi beranda, inbox, dan halaman postingan agar session cukup untuk bot.

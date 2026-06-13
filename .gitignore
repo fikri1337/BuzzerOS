@@ -4,6 +4,7 @@ __pycache__/
 venv/
 .env
 .env.*
+!.env.example
 debug/
 frontend/node_modules/
 frontend/dist/
@@ -12,3 +13,5 @@ sessions/*.json
 proxies/*.txt
 !proxies/.gitkeep
 !proxies/*.example.txt
+image-source/*
+!image-source/.gitkeep

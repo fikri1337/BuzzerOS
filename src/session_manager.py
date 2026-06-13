@@ -13,7 +13,13 @@ from src.fingerprint import get_user_agent_for_account
 from src.paths import PROXIES_DIR, SESSIONS_DIR
 from src.cookie_loader import load_cookies_from_file
 from src.proxy_loader import format_proxy_display, load_proxy_for_account, parse_proxy_line
-from src.live_session import get_live_cache, remap_live_cache_after_renames, remove_live_cache_entry
+from src.live_session import (
+    get_live_cache,
+    reconcile_live_cache_with_accounts,
+    remap_live_cache_after_renames,
+    remove_live_cache_entry,
+    trigger_live_verify_if_needed,
+)
 from src.runner import preflight_check
 
 ACCOUNT_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -314,6 +320,7 @@ def ensure_accounts_compact() -> list[dict[str, str]]:
     renumbered = compact_account_numbers()
     if renumbered:
         remap_live_cache_after_renames(renumbered)
+    reconcile_live_cache_with_accounts()
     return renumbered
 
 

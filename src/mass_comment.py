@@ -1,3 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from itertools import count
+
 from src.accounts import Account, CommentAssignment, load_accounts, plan_mass_comments
 from src.browser import BrowserSession, open_post_for_comment, post_comment, random_delay
 from src.targets import normalize_instagram_post_url
@@ -5,6 +8,8 @@ from src.errors import AccountResult, RunReport
 from src.logging_util import LogCollector, LogFn
 from src.runner import exception_to_result, log_preflight_warnings, open_account_page, preflight_check
 from src.session_check import check_login_on_page
+
+MAX_PARALLEL_WORKERS = 20
 
 
 def _account_label(account: Account) -> str:
@@ -29,6 +34,10 @@ def _group_consecutive_assignments(
         else:
             groups.append([item])
     return groups
+
+
+def _clamp_max_parallel(max_parallel: int) -> int:
+    return max(1, min(int(max_parallel), MAX_PARALLEL_WORKERS))
 
 
 def _run_comment_batch(
@@ -89,16 +98,102 @@ def _run_comment_batch(
             context.close()
 
 
+def _build_group_schedule(
+    groups: list[list[CommentAssignment]],
+) -> list[tuple[list[CommentAssignment], int]]:
+    schedule: list[tuple[list[CommentAssignment], int]] = []
+    next_index = 1
+    for group in groups:
+        schedule.append((group, next_index))
+        next_index += len(group)
+    return schedule
+
+
+def _run_groups_sequential(
+    browser: BrowserSession,
+    post_url: str,
+    schedule: list[tuple[list[CommentAssignment], int]],
+    writer: LogFn,
+    report: RunReport,
+    total_count: int,
+) -> None:
+    for group_index, (group, start_index) in enumerate(schedule):
+        _run_comment_batch(
+            browser,
+            post_url,
+            group,
+            writer,
+            report,
+            start_index=start_index,
+            total_count=total_count,
+        )
+        if group_index < len(schedule) - 1:
+            random_delay(log=writer)
+
+
+def _run_groups_parallel(
+    post_url: str,
+    schedule: list[tuple[list[CommentAssignment], int]],
+    writer: LogFn,
+    report: RunReport,
+    total_count: int,
+    max_parallel: int,
+    headless: bool,
+) -> None:
+    writer(
+        f"[*] Mode paralel: max {max_parallel} browser/tab, "
+        f"{len(schedule)} antrian akun di pool"
+    )
+    if not headless:
+        writer(
+            f"[*] Anti-detect aktif — hingga {max_parallel} jendela Chrome "
+            "akan terbuka (grid), masing-masing pakai proxy akun."
+        )
+    else:
+        writer("[*] Anti-detect aktif (mode headless).")
+
+    slot_counter = count()
+
+    def worker(task: tuple[list[CommentAssignment], int]) -> None:
+        group, start_index = task
+        account = group[0].account
+        window_slot = next(slot_counter) % max_parallel
+        writer(
+            f"[>] Slot {window_slot + 1}/{max_parallel}: mulai {_account_label(account)} "
+            f"({len(group)} komentar)"
+        )
+        with BrowserSession(headless=headless, window_slot=window_slot) as browser:
+            _run_comment_batch(
+                browser,
+                post_url,
+                group,
+                writer,
+                report,
+                start_index=start_index,
+                total_count=total_count,
+            )
+        writer(f"[<] Slot pool: selesai {_account_label(account)}")
+
+    with ThreadPoolExecutor(max_workers=max_parallel) as executor:
+        futures = [executor.submit(worker, task) for task in schedule]
+        for future in as_completed(futures):
+            future.result()
+
+
 def execute(
     post_url: str,
     comments_content: str,
     headless: bool = True,
     single_account: bool = False,
+    parallel: bool = False,
+    max_parallel: int = 5,
     log: LogFn | None = None,
 ) -> dict:
     collector = LogCollector()
     writer: LogFn = log or collector
     post_url = normalize_instagram_post_url(post_url)
+    max_parallel = _clamp_max_parallel(max_parallel)
+    use_parallel = parallel and max_parallel > 1 and not single_account
 
     if not comments_content.strip():
         raise ValueError("Konten komentar tidak boleh kosong.")
@@ -119,32 +214,40 @@ def execute(
             f"  worker akun{item.slot} -> {_account_label(item.account)} <- {item.comment}"
         )
 
+    if single_account:
+        account = assignments[0].account
+        writer(
+            f"Mode satu akun: {len(assignments)} komentar via {_account_label(account)}"
+        )
+
+    groups = _group_consecutive_assignments(assignments)
+    schedule = _build_group_schedule(groups)
     report = RunReport()
 
-    with BrowserSession(headless=headless) as browser:
-        if single_account:
-            account = assignments[0].account
-            writer(
-                f"Mode satu akun: {len(assignments)} komentar via {_account_label(account)}"
-            )
-
-        groups = _group_consecutive_assignments(assignments)
-        next_index = 1
-        for group_index, group in enumerate(groups):
-            _run_comment_batch(
+    if use_parallel:
+        _run_groups_parallel(
+            post_url,
+            schedule,
+            writer,
+            report,
+            total_count=len(assignments),
+            max_parallel=max_parallel,
+            headless=headless,
+        )
+    else:
+        with BrowserSession(headless=headless) as browser:
+            _run_groups_sequential(
                 browser,
                 post_url,
-                group,
+                schedule,
                 writer,
                 report,
-                start_index=next_index,
                 total_count=len(assignments),
             )
-            next_index += len(group)
-            if group_index < len(groups) - 1:
-                random_delay(log=writer)
 
     payload = report.to_dict("Mass Komentar")
+    payload["parallel"] = use_parallel
+    payload["max_parallel"] = max_parallel if use_parallel else 1
     if log is None:
         payload["logs"] = collector.lines
     return payload
@@ -157,5 +260,18 @@ def run(headless: bool = True) -> None:
         print("Dibatalkan.")
         return
     comments = input("\nPaste komentar ([1] ... [2] ...): ").strip()
-    result = execute(post_url, comments, headless=headless, log=print)
+    parallel = input("\nParalel? (y/n): ").strip().lower() == "y"
+    max_parallel = 5
+    if parallel:
+        raw = input("Max browser paralel (1-20, default 5): ").strip()
+        if raw.isdigit():
+            max_parallel = int(raw)
+    result = execute(
+        post_url,
+        comments,
+        headless=headless,
+        parallel=parallel,
+        max_parallel=max_parallel,
+        log=print,
+    )
     print(f"\nSelesai. Berhasil: {result['success']}, Gagal: {result['failed']}")
