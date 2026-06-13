@@ -1,0 +1,4 @@
+# Rename jadi akun1.txt (sama dengan nama file session tanpa .json)
+# Satu baris proxy per akun — tiap akun pakai IP berbeda
+# http://username:password@1.2.3.4:8080
+# socks5://username:password@5.6.7.8:1080

@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+debug/
+frontend/node_modules/
+frontend/dist/
+sessions/*.json
+!sessions/.gitkeep
+proxies/*.txt
+!proxies/.gitkeep
+!proxies/*.example.txt
