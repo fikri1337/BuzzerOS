@@ -20,17 +20,20 @@ from src.accounts import (
     worker_account_name,
 )
 from src.session_manager import (
+    compact_account_numbers,
     delete_account,
+    ensure_accounts_compact,
     get_account_detail,
     list_existing_akun_numbers,
     save_account,
     suggest_next_account_name,
-    update_account_proxy,
+    update_account as update_account_record,
 )
+from src.live_session import get_live_cache, remap_live_cache_after_renames, verify_accounts_live
+from src.account_labels import get_account_label
 from src.fingerprint import short_user_agent
 from src.paths import IMAGE_SOURCE_DIR, PROXIES_DIR, ROOT, SESSIONS_DIR
 from src.proxy_loader import format_proxy_display
-from src.live_session import get_live_cache, verify_accounts_live
 from src.runner import preflight_check
 
 app = FastAPI(title="Empas Guard API", version="1.1.0")
@@ -38,6 +41,9 @@ app = FastAPI(title="Empas Guard API", version="1.1.0")
 
 @app.on_event("startup")
 def start_live_verify_scheduler() -> None:
+    renumbered = compact_account_numbers()
+    if renumbered:
+        remap_live_cache_after_renames(renumbered)
     live_verify_scheduler.start()
 
 
@@ -88,12 +94,15 @@ class CommentsParseRequest(BaseModel):
 
 class AddAccountRequest(BaseModel):
     name: str = Field(min_length=1)
+    account_username: str = Field(min_length=1)
     session_json: str = Field(min_length=1)
     proxy: str | None = None
 
 
 class UpdateAccountRequest(BaseModel):
     proxy: str | None = None
+    account_username: str | None = None
+    update_proxy: bool = False
 
 
 AuthToken = Annotated[str, Depends(require_auth)]
@@ -132,6 +141,7 @@ def build_accounts_payload() -> dict:
             {
                 "slot": index,
                 "name": account.name,
+                "account_username": get_account_label(account.name),
                 "user_id": account.user_id,
                 "user_agent": short_user_agent(account.user_agent),
                 "proxy": format_proxy_display(account.proxy),
@@ -196,6 +206,7 @@ def overview(_: AuthToken) -> dict:
 
 @app.get("/api/accounts")
 def get_accounts(_: AuthToken) -> dict:
+    ensure_accounts_compact()
     return build_accounts_payload()
 
 
@@ -221,6 +232,7 @@ def live_verify_accounts(body: JobOptions, _: AuthToken) -> dict:
 
 @app.get("/api/accounts/suggest-name")
 def suggest_account_name(_: AuthToken) -> dict:
+    ensure_accounts_compact()
     existing = list_existing_akun_numbers()
     suggested = suggest_next_account_name()
     return {
@@ -233,7 +245,12 @@ def suggest_account_name(_: AuthToken) -> dict:
 @app.post("/api/accounts")
 def add_account(body: AddAccountRequest, _: AuthToken) -> dict:
     try:
-        return save_account(body.name, body.session_json, body.proxy)
+        return save_account(
+            body.name,
+            body.session_json,
+            body.proxy,
+            body.account_username,
+        )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
@@ -254,7 +271,12 @@ def get_account(name: str, _: AuthToken) -> dict:
 @app.patch("/api/accounts/{name}")
 def update_account(name: str, body: UpdateAccountRequest, _: AuthToken) -> dict:
     try:
-        return update_account_proxy(name, body.proxy)
+        return update_account_record(
+            name,
+            proxy=body.proxy,
+            account_username=body.account_username,
+            update_proxy=body.update_proxy,
+        )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 

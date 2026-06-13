@@ -21,6 +21,25 @@ def update_live_cache(results: list[dict]) -> None:
     _live_cache_at = time.time()
 
 
+def remap_live_cache_after_renames(renumbered: list[dict[str, str]]) -> None:
+    global _live_cache
+    if not renumbered:
+        return
+
+    rename_map = {item["from"]: item["to"] for item in renumbered}
+    updated_cache: dict[str, dict] = {}
+    for name, entry in _live_cache.items():
+        new_name = rename_map.get(name, name)
+        updated_entry = dict(entry)
+        updated_entry["name"] = new_name
+        updated_cache[new_name] = updated_entry
+    _live_cache = updated_cache
+
+
+def remove_live_cache_entry(name: str) -> None:
+    _live_cache.pop(name, None)
+
+
 def verify_accounts_live(headless: bool = True, log: LogFn | None = None) -> list[dict]:
     """
     Cek session secara live: buka Instagram per akun dengan Playwright.

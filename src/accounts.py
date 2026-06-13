@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.account_labels import ACCOUNT_LABELS_FILE
 from src.cookie_loader import get_user_id_from_cookies, load_cookies_from_file
 from src.fingerprint import get_user_agent_for_account
 from src.paths import COMMENTS_FILE, IMAGE_EXTENSIONS, IMAGE_SOURCE_DIR, SESSIONS_DIR
@@ -41,7 +42,11 @@ def validate_unique_accounts(accounts: list[Account]) -> None:
 
 
 def load_accounts() -> list[Account]:
-    session_files = sorted(SESSIONS_DIR.glob("*.json"))
+    session_files = [
+        path
+        for path in sorted(SESSIONS_DIR.glob("*.json"))
+        if path.name != ACCOUNT_LABELS_FILE.name
+    ]
     if not session_files:
         raise FileNotFoundError(
             f"Tidak ada session di folder '{SESSIONS_DIR}'. "

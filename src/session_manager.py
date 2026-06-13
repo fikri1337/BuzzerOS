@@ -1,16 +1,24 @@
 import json
 import re
 
+from src.account_labels import (
+    get_account_label,
+    remove_account_label,
+    rename_account_label,
+    set_account_label,
+)
 from src.accounts import Account, load_accounts
 from src.cookie_loader import get_user_id_from_cookies, parse_edit_this_cookie
 from src.fingerprint import get_user_agent_for_account
 from src.paths import PROXIES_DIR, SESSIONS_DIR
 from src.cookie_loader import load_cookies_from_file
 from src.proxy_loader import format_proxy_display, load_proxy_for_account, parse_proxy_line
-from src.live_session import get_live_cache
+from src.live_session import get_live_cache, remap_live_cache_after_renames, remove_live_cache_entry
 from src.runner import preflight_check
 
 ACCOUNT_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
+AKUN_NAME_PATTERN = re.compile(r"^akun(\d+)$", re.IGNORECASE)
+RENUMBER_TEMP_PREFIX = "__renum__"
 
 
 def normalize_account_name(name: str) -> str:
@@ -90,6 +98,7 @@ def get_account_detail(name: str) -> dict:
 
     return {
         "name": name,
+        "account_username": get_account_label(name),
         "user_id": user_id,
         "proxy": format_proxy_display(account.proxy),
         "proxy_raw": get_proxy_raw(name) or "",
@@ -104,25 +113,39 @@ def get_account_detail(name: str) -> dict:
     }
 
 
-def update_account_proxy(name: str, proxy: str | None) -> dict:
+def update_account(
+    name: str,
+    proxy: str | None = None,
+    account_username: str | None = None,
+    *,
+    update_proxy: bool = False,
+) -> dict:
     name = normalize_account_name(name)
     session_path = SESSIONS_DIR / f"{name}.json"
     if not session_path.exists():
         raise ValueError(f"Akun '{name}' tidak ditemukan.")
 
+    if account_username is not None:
+        set_account_label(name, account_username)
+
     proxy_path = PROXIES_DIR / f"{name}.txt"
     proxy_saved = False
-    if proxy and proxy.strip():
-        PROXIES_DIR.mkdir(parents=True, exist_ok=True)
-        parse_proxy_line(proxy)
-        proxy_path.write_text(proxy.strip() + "\n", encoding="utf-8")
-        proxy_saved = True
-    elif proxy_path.exists():
-        proxy_path.unlink()
+    if update_proxy:
+        if proxy and proxy.strip():
+            PROXIES_DIR.mkdir(parents=True, exist_ok=True)
+            parse_proxy_line(proxy)
+            proxy_path.write_text(proxy.strip() + "\n", encoding="utf-8")
+            proxy_saved = True
+        elif proxy_path.exists():
+            proxy_path.unlink()
 
     detail = get_account_detail(name)
     detail["proxy_saved"] = proxy_saved
     return detail
+
+
+def update_account_proxy(name: str, proxy: str | None) -> dict:
+    return update_account(name, proxy=proxy, update_proxy=True)
 
 
 def validate_session_json(raw: str) -> list[dict]:
@@ -168,8 +191,15 @@ def check_duplicate_user_id(user_id: str | None, exclude_name: str | None = None
             )
 
 
-def save_account(name: str, session_json: str, proxy: str | None = None) -> dict:
+def save_account(
+    name: str,
+    session_json: str,
+    proxy: str | None = None,
+    account_username: str | None = None,
+) -> dict:
     name = normalize_account_name(name)
+    if not account_username or not account_username.strip():
+        raise ValueError("Username akun wajib diisi.")
     data = validate_session_json(session_json)
     playwright_cookies = parse_edit_this_cookie(data)
     user_id = get_user_id_from_cookies(playwright_cookies)
@@ -180,6 +210,8 @@ def save_account(name: str, session_json: str, proxy: str | None = None) -> dict
         raise ValueError(f"Akun '{name}' sudah ada. Gunakan nama lain.")
 
     check_duplicate_user_id(user_id)
+
+    set_account_label(name, account_username)
 
     session_path.write_text(
         json.dumps(data, indent=4, ensure_ascii=False) + "\n",
@@ -209,6 +241,7 @@ def save_account(name: str, session_json: str, proxy: str | None = None) -> dict
 
     return {
         "name": name,
+        "account_username": get_account_label(name),
         "user_id": user_id,
         "session_valid": session_valid,
         "session_error": session_error,
@@ -218,6 +251,72 @@ def save_account(name: str, session_json: str, proxy: str | None = None) -> dict
     }
 
 
+def parse_akun_number(name: str) -> int | None:
+    match = AKUN_NAME_PATTERN.fullmatch(name)
+    return int(match.group(1)) if match else None
+
+
+def _rename_account_storage(old_name: str, new_name: str) -> None:
+    old_session = SESSIONS_DIR / f"{old_name}.json"
+    new_session = SESSIONS_DIR / f"{new_name}.json"
+    if old_session.exists():
+        if new_session.exists():
+            raise ValueError(
+                f"Tidak bisa rename '{old_name}' ke '{new_name}' — file tujuan sudah ada."
+            )
+        old_session.rename(new_session)
+
+    old_proxy = PROXIES_DIR / f"{old_name}.txt"
+    new_proxy = PROXIES_DIR / f"{new_name}.txt"
+    if old_proxy.exists():
+        if new_proxy.exists():
+            raise ValueError(
+                f"Tidak bisa rename proxy '{old_name}' ke '{new_name}' — file tujuan sudah ada."
+            )
+        old_proxy.rename(new_proxy)
+
+    if get_account_label(old_name) is not None:
+        rename_account_label(old_name, new_name)
+
+
+def compact_account_numbers() -> list[dict[str, str]]:
+    """
+    Rapikan nomor akun supaya selalu berurutan dari akun1 tanpa bolong.
+    Contoh: hanya akun2 ada -> jadi akun1. akun2, akun4 -> akun1, akun2.
+    """
+    numbers = sorted(list_existing_akun_numbers())
+    if not numbers:
+        return []
+
+    mappings: list[tuple[str, str]] = []
+    for new_index, old_number in enumerate(numbers, start=1):
+        if old_number != new_index:
+            mappings.append((f"akun{old_number}", f"akun{new_index}"))
+
+    if not mappings:
+        return []
+
+    renames: list[dict[str, str]] = []
+
+    for old_name, _new_name in mappings:
+        temp_name = f"{RENUMBER_TEMP_PREFIX}{old_name}"
+        _rename_account_storage(old_name, temp_name)
+
+    for old_name, new_name in mappings:
+        temp_name = f"{RENUMBER_TEMP_PREFIX}{old_name}"
+        _rename_account_storage(temp_name, new_name)
+        renames.append({"from": old_name, "to": new_name})
+
+    return renames
+
+
+def ensure_accounts_compact() -> list[dict[str, str]]:
+    renumbered = compact_account_numbers()
+    if renumbered:
+        remap_live_cache_after_renames(renumbered)
+    return renumbered
+
+
 def delete_account(name: str) -> dict:
     name = normalize_account_name(name)
     session_path = SESSIONS_DIR / f"{name}.json"
@@ -225,7 +324,12 @@ def delete_account(name: str) -> dict:
         raise ValueError(f"Akun '{name}' tidak ditemukan.")
 
     session_path.unlink()
+    remove_account_label(name)
     proxy_path = PROXIES_DIR / f"{name}.txt"
     if proxy_path.exists():
         proxy_path.unlink()
-    return {"deleted": name}
+
+    remove_live_cache_entry(name)
+    renumbered = ensure_accounts_compact()
+
+    return {"deleted": name, "renumbered": renumbered}

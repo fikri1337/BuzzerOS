@@ -3,6 +3,8 @@ import { api, clearToken, isLoggedIn } from "./api";
 import Login from "./Login";
 import "./App.css";
 
+const LIVE_UI_REFRESH_MS = 30 * 60 * 1000;
+
 const TABS = [
   { id: "dashboard", label: "Dashboard", icon: "◈" },
   { id: "mass-comment", label: "Mass Komentar", icon: "◉" },
@@ -66,11 +68,13 @@ export default function App() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [accountName, setAccountName] = useState("");
+  const [accountUsername, setAccountUsername] = useState("");
   const [sessionJson, setSessionJson] = useState("");
   const [accountProxy, setAccountProxy] = useState("");
   const [suggestInfo, setSuggestInfo] = useState(null);
   const [editingAccountName, setEditingAccountName] = useState("");
   const [editProxy, setEditProxy] = useState("");
+  const [editAccountUsername, setEditAccountUsername] = useState("");
   const [editAccountDetail, setEditAccountDetail] = useState(null);
   const [liveCheckedAt, setLiveCheckedAt] = useState(null);
   const [liveVerifying, setLiveVerifying] = useState(false);
@@ -167,11 +171,13 @@ export default function App() {
     if (!name) {
       setEditAccountDetail(null);
       setEditProxy("");
+      setEditAccountUsername("");
       return;
     }
     const detail = await api.getAccount(name);
     setEditAccountDetail(detail);
     setEditProxy(detail.proxy_raw || "");
+    setEditAccountUsername(detail.account_username || "");
   }
 
   function openEditAccount(name) {
@@ -180,18 +186,26 @@ export default function App() {
     loadAccountForEdit(name).catch((err) => setError(err.message));
   }
 
-  async function handleUpdateAccountProxy() {
+  async function handleUpdateAccount() {
     if (!editingAccountName) return;
+    const username = editAccountUsername.trim();
+    if (!username) {
+      setError("Username akun wajib diisi.");
+      return;
+    }
     setLoading(true);
     setError("");
     setSuccess("");
     try {
       const result = await api.updateAccount(editingAccountName, {
+        account_username: username,
         proxy: editProxy.trim() || null,
+        update_proxy: true,
       });
       setEditAccountDetail(result);
       setEditProxy(result.proxy_raw || "");
-      setSuccess(`Proxy akun '${result.name}' berhasil diperbarui.`);
+      setEditAccountUsername(result.account_username || "");
+      setSuccess(`Akun '${result.name}' (@${result.account_username}) berhasil diperbarui.`);
       await refreshDashboard();
     } catch (err) {
       setError(err.message);
@@ -229,7 +243,7 @@ export default function App() {
     if (!authenticated) return undefined;
     const timer = setInterval(() => {
       refreshDashboard().catch(() => {});
-    }, 60000);
+    }, LIVE_UI_REFRESH_MS);
     return () => clearInterval(timer);
   }, [authenticated]);
 
@@ -237,10 +251,13 @@ export default function App() {
     if (!authenticated || tab !== "edit-account") return;
     if (!editingAccountName && accounts.length > 0) {
       setEditingAccountName(accounts[0].name);
-      return;
     }
+  }, [authenticated, tab, accounts.length, editingAccountName]);
+
+  useEffect(() => {
+    if (!authenticated || tab !== "edit-account" || !editingAccountName) return;
     loadAccountForEdit(editingAccountName).catch((err) => setError(err.message));
-  }, [authenticated, tab, editingAccountName, accounts]);
+  }, [authenticated, tab, editingAccountName]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -314,9 +331,14 @@ export default function App() {
 
   async function handleAddAccount() {
     const name = accountName.trim();
+    const username = accountUsername.trim();
     const session = sessionJson.trim();
     if (!name || name === "menghitung...") {
       setError("Nama akun belum siap. Tunggu sebentar atau refresh halaman.");
+      return;
+    }
+    if (!username) {
+      setError("Username akun wajib diisi.");
       return;
     }
     if (!session) {
@@ -330,15 +352,17 @@ export default function App() {
     try {
       const result = await api.addAccount({
         name,
+        account_username: username,
         session_json: session,
         proxy: accountProxy.trim() || null,
       });
       const status = result.session_valid ? "valid" : "perlu dicek";
       setSuccess(
-        `Akun '${result.name}' berhasil ditambahkan (user_id: ${result.user_id || "-"}, status cookie: ${status}).`
+        `Akun '${result.name}' (@${result.account_username}) berhasil ditambahkan (user_id: ${result.user_id || "-"}, status cookie: ${status}).`
       );
       setSessionJson("");
       setAccountProxy("");
+      setAccountUsername("");
       await loadSuggestedAccountName();
       await refreshDashboard();
       await runLiveVerify({ silent: true });
@@ -365,17 +389,27 @@ export default function App() {
   }
 
   async function handleDeleteAccount(name) {
-    if (!window.confirm(`Hapus akun '${name}'?`)) return;
+    if (!window.confirm(`Hapus akun '${name}'? Akun di bawahnya akan otomatis digeser nomornya.`)) return;
     setLoading(true);
     setError("");
     setSuccess("");
     try {
-      await api.deleteAccount(name);
-      setSuccess(`Akun '${name}' berhasil dihapus.`);
+      const result = await api.deleteAccount(name);
+      let message = `Akun '${result.deleted}' berhasil dihapus.`;
+      if (result.renumbered?.length) {
+        const shifts = result.renumbered
+          .map((item) => `${item.from} → ${item.to}`)
+          .join(", ");
+        message += ` Renumber: ${shifts}.`;
+      }
+      setSuccess(message);
+      if (editingAccountName === name) {
+        setEditingAccountName("");
+        setEditAccountDetail(null);
+      }
       await refreshDashboard();
       if (tab === "add-account") {
         await loadSuggestedAccountName();
-        await runLiveVerify();
       }
     } catch (err) {
       setError(err.message);
@@ -563,6 +597,18 @@ export default function App() {
             </div>
 
             <div>
+              <label className="label">Username akun</label>
+              <input
+                value={accountUsername}
+                onChange={(e) => setAccountUsername(e.target.value)}
+                placeholder="contoh: lotanarun"
+              />
+              <p style={{ color: "var(--text-dim)", margin: "8px 0 0", fontSize: 13 }}>
+                Penanda manual untuk mengenali session ini (bukan nama file <code>akunN</code>).
+              </p>
+            </div>
+
+            <div>
               <label className="label">Session cookie (EditThisCookie JSON)</label>
               <textarea
                 value={sessionJson}
@@ -595,6 +641,7 @@ export default function App() {
                 loading ||
                 !accountName.trim() ||
                 accountName === "menghitung..." ||
+                !accountUsername.trim() ||
                 !sessionJson.trim()
               }
               onClick={handleAddAccount}
@@ -631,6 +678,7 @@ export default function App() {
                     <tr>
                       <th>Slot</th>
                       <th>Nama</th>
+                      <th>Username akun</th>
                       <th>User ID</th>
                       <th>Proxy</th>
                       <th>Status</th>
@@ -642,6 +690,7 @@ export default function App() {
                       <tr key={account.name}>
                         <td>{account.slot}</td>
                         <td>{account.name}</td>
+                        <td>{account.account_username ? `@${account.account_username}` : "-"}</td>
                         <td>{account.user_id || "-"}</td>
                         <td>{account.proxy}</td>
                         <td>{accountStatusBadge(account, liveVerifying)}</td>
@@ -703,6 +752,7 @@ export default function App() {
                     >
                       {accounts.map((account) => (
                         <option key={account.name} value={account.name}>
+                          {account.account_username ? `@${account.account_username}` : account.name} ·{" "}
                           {account.name} · {account.user_id || "tanpa user_id"} ·{" "}
                           {account.check_mode === "live"
                             ? account.session_valid
@@ -717,6 +767,12 @@ export default function App() {
 
                 {editAccountDetail ? (
                   <div className="info-panel">
+                    <p>
+                      <strong>Username akun:</strong>{" "}
+                      {editAccountDetail.account_username
+                        ? `@${editAccountDetail.account_username}`
+                        : "-"}
+                    </p>
                     <p>
                       <strong>User ID:</strong> {editAccountDetail.user_id || "-"}
                     </p>
@@ -740,6 +796,18 @@ export default function App() {
                 ) : null}
 
                 <div>
+                  <label className="label">Username akun</label>
+                  <input
+                    value={editAccountUsername}
+                    onChange={(e) => setEditAccountUsername(e.target.value)}
+                    placeholder="contoh: lotanarun"
+                  />
+                  <p style={{ color: "var(--text-dim)", margin: "8px 0 0", fontSize: 13 }}>
+                    Penanda manual untuk mengenali session ini saat status invalid.
+                  </p>
+                </div>
+
+                <div>
                   <label className="label">Proxy</label>
                   <input
                     value={editProxy}
@@ -754,10 +822,10 @@ export default function App() {
 
                 <button
                   className="btn btn-glow"
-                  disabled={loading || !editingAccountName}
-                  onClick={handleUpdateAccountProxy}
+                  disabled={loading || !editingAccountName || !editAccountUsername.trim()}
+                  onClick={handleUpdateAccount}
                 >
-                  Simpan Perubahan Proxy
+                  Simpan Perubahan
                 </button>
               </>
             )}
